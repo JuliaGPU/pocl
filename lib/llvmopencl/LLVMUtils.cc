@@ -27,6 +27,10 @@ IGNORE_COMPILER_WARNING("-Wmaybe-uninitialized")
 POP_COMPILER_DIAGS
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include <llvm/Demangle/Demangle.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/Instructions.h>
@@ -527,6 +531,29 @@ bool isKernelToProcess(const llvm::Function &F) {
 
 // Returns true in case the given function is a kernel with work-group
 // barriers inside it.
+bool isAlwaysExecutedAfter(const BasicBlock *BB, const BasicBlock *Dom,
+                           const LoopInfo &LI) {
+  if (BB == Dom)
+    return true;
+  if (LI.getLoopFor(Dom) != LI.getLoopFor(BB))
+    return false;
+  // Look for a way to the function exit, or back to Dom, around BB.
+  SmallPtrSet<const BasicBlock *, 16> Visited;
+  SmallVector<const BasicBlock *, 16> WorkList = {Dom};
+  while (!WorkList.empty()) {
+    const BasicBlock *Current = WorkList.pop_back_val();
+    if (succ_empty(Current))
+      return false;
+    for (const BasicBlock *Succ : successors(Current)) {
+      if (Succ == Dom)
+        return false;
+      if (Succ != BB && Visited.insert(Succ).second)
+        WorkList.push_back(Succ);
+    }
+  }
+  return true;
+}
+
 bool hasWorkgroupBarriers(const llvm::Function &F) {
   for (llvm::Function::const_iterator i = F.begin(), e = F.end(); i != e; ++i) {
     const llvm::BasicBlock *bb = &*i;

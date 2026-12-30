@@ -69,6 +69,19 @@ static BasicBlock *firstNonBackedgePredecessor(llvm::BasicBlock *BB,
     return *I;
 }
 
+// Whether all or none of the work-items execute BB, as it is executed exactly
+// when a barrier, or the function entry, is.
+static bool isExecutedByAllOrNone(BasicBlock *BB, llvm::DominatorTree &DT,
+                                  llvm::LoopInfo &LI) {
+  for (auto *Node = DT.getNode(BB); Node != nullptr; Node = Node->getIDom()) {
+    BasicBlock *Dom = Node->getBlock();
+    if ((Barrier::hasBarrier(Dom) || Node->getIDom() == nullptr) &&
+        isAlwaysExecutedAfter(BB, Dom, LI))
+      return true;
+  }
+  return false;
+}
+
 llvm::PreservedAnalyses
 ImplicitConditionalBarriers::run(llvm::Function &F,
                                  llvm::FunctionAnalysisManager &FAM) {
@@ -173,7 +186,11 @@ ImplicitConditionalBarriers::run(llvm::Function &F,
     std::cerr << "### added an implicit barrier to the BB" << std::endl;
     Pos->dump();
 #endif
-    if (BasicBlock *Source = Pos->getSinglePredecessor()) {
+    // The barrier at the end of the source block is only valid if work-items that
+    // don't get to Pos can't bypass it either, e.g. because LLVM merged the source
+    // block with one in a branch that only some work-items take.
+    BasicBlock *Source = Pos->getSinglePredecessor();
+    if (Source != nullptr && isExecutedByAllOrNone(Source, DT, LI)) {
       Barrier::createAtEnd(Source);
 #ifdef DEBUG_COND_BARRIERS
       std::cerr << "### added an implicit barrier to a source of the BB as well"

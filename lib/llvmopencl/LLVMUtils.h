@@ -55,6 +55,7 @@ POP_COMPILER_DIAGS
 
 
 namespace llvm {
+class LoopInfo;
     class Module;
     class Function;
     class GlobalVariable;
@@ -143,6 +144,13 @@ void setFuncArgAddressSpaceMD(llvm::Function *Func, unsigned ArgIndex,
                               unsigned AS);
 
 bool hasWorkgroupBarriers(const llvm::Function &F);
+
+// Whether BB is executed exactly once after every execution of Dom, which has to
+// dominate it. An implicit barrier at Dom that all work-items get to can then be
+// followed by one at BB.
+bool isAlwaysExecutedAfter(const llvm::BasicBlock *BB,
+                           const llvm::BasicBlock *Dom,
+                           const llvm::LoopInfo &LI);
 
 POCL_EXPORT
 bool areAllGvarsDefined(llvm::Module *Program, std::string &log,
