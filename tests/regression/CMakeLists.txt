@@ -37,6 +37,7 @@ set(C_PROGRAMS_TO_BUILD test_assign_loop_variable_to_privvar_makes_it_local
      test_multi_exit_barrier_region
      test_barrier_divergent_skip
      test_barrier_early_exit
+     test_barrier_shared_tail
      test_divergent_implicit_barrier_entry
      test_uniform_implicit_barrier_entry
      test_localmem_load_across_barrier
@@ -202,6 +203,8 @@ add_test_pocl(NAME "regression/unreachable_in_infinite_loop" WORKITEM_HANDLER "l
 add_test_pocl(NAME "regression/peeled_wi_global_id" WORKITEM_HANDLER "loopvec;cbs;" COMMAND "test_peeled_wi_global_id" LABELS ${SPIRV_LABELS})
 
 add_test_pocl(NAME "regression/multi_exit_barrier_region" WORKITEM_HANDLER "loops;loopvec;cbs;" COMMAND "test_multi_exit_barrier_region" LABELS ${SPIRV_LABELS})
+
+add_test_pocl(NAME "regression/barrier_shared_tail" WORKITEM_HANDLER "loops;loopvec;cbs;" COMMAND "test_barrier_shared_tail")
 
 add_test_pocl(NAME "regression/spirv_intel_subgroups" WORKITEM_HANDLER "loops;loopvec;cbs;" COMMAND "test_spirv_intel_subgroups" LABELS ${SPIRV_LABELS})
 

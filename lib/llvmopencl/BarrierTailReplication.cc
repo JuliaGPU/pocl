@@ -27,6 +27,7 @@ IGNORE_COMPILER_WARNING("-Wmaybe-uninitialized")
 POP_COMPILER_DIAGS
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
@@ -69,25 +70,34 @@ private:
   typedef std::set<llvm::BasicBlock *> BasicBlockSet;
   typedef std::vector<llvm::BasicBlock *> BasicBlockVector;
   typedef std::map<llvm::Value *, llvm::Value *> ValueValueMap;
-  // Share a tail among edges from the same parallel region.
-  typedef std::map<std::pair<llvm::BasicBlock *, llvm::BasicBlock *>,
-                   llvm::BasicBlock *>
-      ReplicaMap;
+  // Maps the original of a block to its replica.
+  typedef std::map<llvm::BasicBlock *, llvm::BasicBlock *> ReplicaMap;
 
   llvm::DominatorTree &DT;
   llvm::LoopInfo &LI;
+
+  // The block of the input function that a replica (of a replica) is a copy of.
+  std::map<llvm::BasicBlock *, llvm::BasicBlock *> Originals;
+  llvm::BasicBlock *originalOf(llvm::BasicBlock *BB) const {
+    auto It = Originals.find(BB);
+    return It == Originals.end() ? BB : It->second;
+  }
 
   bool ProcessFunction(llvm::Function &F);
   bool FindBarriersDFS(llvm::BasicBlock *BB, BasicBlockSet &ProcessedBBs);
   bool ReplicateJoinedSubgraphs(llvm::BasicBlock *Dominator,
                                 llvm::BasicBlock *SubgraphEntry,
-                                llvm::BasicBlock *RegionEntryBarrier,
                                 BasicBlockSet &ProcessedBBs,
                                 ReplicaMap &Replicas);
 
   llvm::BasicBlock *ReplicateSubgraph(llvm::BasicBlock *Entry,
-                                      llvm::Function *F);
-  void FindSubgraph(BasicBlockVector &Subgraph, llvm::BasicBlock *Entry);
+                                      llvm::Function *F,
+                                      ReplicaMap &Replicas);
+  void RedirectEdge(llvm::BasicBlock *From, unsigned Succ,
+                    llvm::BasicBlock *Copy, llvm::BasicBlock *CopyFrom,
+                    llvm::BasicBlock *Replica, llvm::ValueToValueMapTy *VVM);
+  void FindSubgraph(BasicBlockVector &Subgraph, llvm::BasicBlock *Entry,
+                    BasicBlockSet *RegionOriginals = nullptr);
   void ReplicateBasicBlocks(BasicBlockVector &NewGraph,
                             llvm::ValueToValueMapTy &ReferenceMap,
                             BasicBlockVector &Graph, llvm::Function *F);
@@ -168,7 +178,7 @@ bool BarrierTailReplicationImpl::FindBarriersDFS(BasicBlock *BB,
 #endif
     BasicBlockSet processed_bbs_rjs;
     ReplicaMap Replicas;
-    changed = ReplicateJoinedSubgraphs(BB, BB, BB, processed_bbs_rjs, Replicas);
+    changed = ReplicateJoinedSubgraphs(BB, BB, processed_bbs_rjs, Replicas);
   }
 
   auto t = BB->getTerminator();
@@ -180,16 +190,18 @@ bool BarrierTailReplicationImpl::FindBarriersDFS(BasicBlock *BB,
   return changed;
 }
 
-// Only replicate those parts of the subgraph that are not
-// dominated by a (barrier) basic block, to avoid excesive
-// (and confusing) code replication.
-// Edges from the same parallel region to the same join point must share a
-// replica. Otherwise they become separate region exits and WorkitemLoops may
-// purge paths selected by work-item-varying branches.
+// Replicate the blocks of the parallel region that the Dominator (a barrier block)
+// starts, unless they are dominated by it, i.e. only belong to this region. This
+// stops at the next barriers, which get their own turn.
+//
+// Replicas holds the replicas of the region's blocks. All edges of the region must
+// share them, also if they enter the tail at different blocks, or at different
+// copies of a block that were made for an earlier region. Otherwise the region gets
+// several exits, and WorkitemLoops may purge paths selected by work-item-varying
+// branches.
 bool BarrierTailReplicationImpl::ReplicateJoinedSubgraphs(
     BasicBlock *Dominator, BasicBlock *SubgraphEntry,
-    BasicBlock *RegionEntryBarrier, BasicBlockSet &ProcessedBBs,
-    ReplicaMap &Replicas) {
+    BasicBlockSet &ProcessedBBs, ReplicaMap &Replicas) {
   bool changed = false;
 
   assert(DT.dominates(Dominator, SubgraphEntry));
@@ -227,22 +239,20 @@ bool BarrierTailReplicationImpl::ReplicateJoinedSubgraphs(
         std::cerr << "### " << Dominator->getName().str() << " dominates "
                   << b->getName().str() << std::endl;
 #endif
-        // Crossing a barrier starts a new parallel region; the tails joined
-        // from beyond it must not be shared with the ones joined from here.
-        BasicBlock *SuccRegion =
-            blockHasBarrier(b) ? b : RegionEntryBarrier;
-        changed |= ReplicateJoinedSubgraphs(Dominator, b, SuccRegion,
-                                            ProcessedBBs, Replicas);
+        if (!blockHasBarrier(b))
+          changed |=
+              ReplicateJoinedSubgraphs(Dominator, b, ProcessedBBs, Replicas);
     } else {
 #ifdef DEBUG_BARRIER_REPL
         std::cerr << "### " << Dominator->getName().str() << " does not dominate "
                   << b->getName().str() << " replicating " << std::endl;
 #endif
-        BasicBlock *&replicated_subgraph_entry =
-            Replicas[std::make_pair(RegionEntryBarrier, b)];
-        if (replicated_subgraph_entry == nullptr)
-          replicated_subgraph_entry = ReplicateSubgraph(b, f);
-        t->setSuccessor(i, replicated_subgraph_entry);
+        auto Existing = Replicas.find(originalOf(b));
+        if (Existing != Replicas.end())
+          RedirectEdge(SubgraphEntry, i, b, SubgraphEntry, Existing->second,
+                       nullptr);
+        else
+          t->setSuccessor(i, ReplicateSubgraph(b, f, Replicas));
         changed = true;
     }
 
@@ -317,11 +327,22 @@ bool BarrierTailReplicationImpl::CleanupPHIs(llvm::BasicBlock *BB) {
   return changed;
 }
 
-BasicBlock *BarrierTailReplicationImpl::ReplicateSubgraph(BasicBlock *Entry,
-                                                          Function *F) {
-  // Find all basic blocks to replicate.
+BasicBlock *
+BarrierTailReplicationImpl::ReplicateSubgraph(BasicBlock *Entry, Function *F,
+                                              ReplicaMap &Replicas) {
+  // Find all basic blocks to replicate: first those in the region of the edge,
+  // except for the ones that have a replica already, then those behind barriers.
   BasicBlockVector Subgraph;
-  FindSubgraph(Subgraph, Entry);
+  BasicBlockSet RegionOriginals;
+  for (auto &Replica : Replicas)
+    RegionOriginals.insert(Replica.first);
+  FindSubgraph(Subgraph, Entry, &RegionOriginals);
+  const size_t NumInRegion = Subgraph.size();
+  for (size_t I = 0; I < NumInRegion; ++I)
+    if (blockHasBarrier(Subgraph[I]))
+      for (BasicBlock *Succ : successors(Subgraph[I]))
+        if (!DT.dominates(Succ, Subgraph[I]))
+          FindSubgraph(Subgraph, Succ);
 
   // Replicate subgraph maintaining control flow.
   BasicBlockVector V;
@@ -330,26 +351,77 @@ BasicBlock *BarrierTailReplicationImpl::ReplicateSubgraph(BasicBlock *Entry,
   ReplicateBasicBlocks(V, VVM, Subgraph, F);
   UpdateReferences(V, VVM);
 
+  for (size_t I = 0; I < Subgraph.size(); ++I) {
+    BasicBlock *Original = originalOf(Subgraph[I]);
+    Originals[V[I]] = Original;
+    if (I < NumInRegion)
+      Replicas[Original] = V[I];
+  }
+
+  // Let the edges within the region lead to the shared replicas.
+  for (size_t I = 0; I < NumInRegion; ++I) {
+    if (blockHasBarrier(Subgraph[I]))
+      continue;
+    auto T = V[I]->getTerminator();
+    for (unsigned S = 0, E = T->getNumSuccessors(); S != E; ++S) {
+      BasicBlock *Succ = Subgraph[I]->getTerminator()->getSuccessor(S);
+      auto It = Replicas.find(originalOf(Succ));
+      if (It == Replicas.end() || It->second == T->getSuccessor(S))
+        continue;
+      RedirectEdge(V[I], S, Succ, Subgraph[I], It->second, &VVM);
+    }
+  }
+
   // Return entry block of replicated subgraph.
-  return cast<BasicBlock>(VVM[Entry]);
+  return V.front();
 }
 
+// Let a successor of From be the given replica. Its PHIs get the values that those
+// of another copy of the block, Copy, have for CopyFrom.
+void BarrierTailReplicationImpl::RedirectEdge(BasicBlock *From, unsigned Succ,
+                                              BasicBlock *Copy,
+                                              BasicBlock *CopyFrom,
+                                              BasicBlock *Replica,
+                                              ValueToValueMapTy *VVM) {
+  From->getTerminator()->setSuccessor(Succ, Replica);
+  auto ReplicaPhi = Replica->begin();
+  for (PHINode &Phi : Copy->phis()) {
+    // copies of a block have the same PHIs in the same order
+    PHINode *P = cast<PHINode>(ReplicaPhi++);
+    Value *Incoming = Phi.getIncomingValueForBlock(CopyFrom);
+    if (VVM != nullptr && VVM->count(Incoming))
+      Incoming = (*VVM)[Incoming];
+    // One value per edge; the replica may have been copied with it already.
+    if (llvm::count(P->blocks(), From) < llvm::count(predecessors(Replica), From))
+      P->addIncoming(Incoming, From);
+  }
+}
+
+// Collect the blocks reachable from Entry. If RegionOriginals is given, stop
+// after barriers, and only collect one copy of every original block that isn't
+// in the set yet.
 void BarrierTailReplicationImpl::FindSubgraph(BasicBlockVector &Subgraph,
-                                              BasicBlock *Entry) {
+                                              BasicBlock *Entry,
+                                              BasicBlockSet *RegionOriginals) {
   // The subgraph can have internal branches (join points)
   // avoid replicating these parts multiple times within the
   // same tail.
   if (std::count(Subgraph.begin(), Subgraph.end(), Entry) > 0)
     return;
+  if (RegionOriginals != nullptr &&
+      !RegionOriginals->insert(originalOf(Entry)).second)
+    return;
 
   Subgraph.push_back(Entry);
+  if (RegionOriginals != nullptr && blockHasBarrier(Entry))
+    return;
 
   auto Tntor = Entry->getTerminator();
   for (unsigned I = 0, E = Tntor->getNumSuccessors(); I != E; ++I) {
     BasicBlock *successor = Tntor->getSuccessor(I);
     const bool isBackedge = DT.dominates(successor, Entry);
     if (isBackedge) continue;
-    FindSubgraph(Subgraph, successor);
+    FindSubgraph(Subgraph, successor, RegionOriginals);
   }
 }
 
