@@ -57,7 +57,7 @@ namespace pocl {
 
 using namespace llvm;
 
-static bool processLoopWithBarriers(Loop &L, llvm::DominatorTree &DT,
+static bool processLoopWithBarriers(Loop &L, llvm::DominatorTree &DT, llvm::LoopInfo &LI,
                                     VariableUniformityAnalysisResult &VUA) {
 
   for (Loop::block_iterator i = L.block_begin(), e = L.block_end();
@@ -103,9 +103,10 @@ static bool processLoopWithBarriers(Loop &L, llvm::DominatorTree &DT,
 
         // Add the barriers on the exiting block and the latches,
         // which might not always be the same if there is computation
-        // after the exit decision.
+        // after the exit decision. Work-items can skip the exiting block in
+        // iterations in which no work-item exits (e.g. with a `continue`).
         BasicBlock *BrExit = L.getExitingBlock();
-        if (BrExit != NULL) {
+        if (BrExit != NULL && isAlwaysExecutedAfter(BrExit, Header, LI)) {
           Barrier::createAtEnd(BrExit);
           BrExit->setName(BrExit->getName() + ".brexitbarrier");
         }
@@ -149,11 +150,11 @@ static bool processLoopWithBarriers(Loop &L, llvm::DominatorTree &DT,
   return false;
 }
 
-static bool processLoop(Loop &L, llvm::DominatorTree &DT,
+static bool processLoop(Loop &L, llvm::DominatorTree &DT, llvm::LoopInfo &LI,
                         VariableUniformityAnalysisResult &VUA) {
 
   if (Barrier::isLoopWithBarrier(L))
-    return processLoopWithBarriers(L, DT, VUA);
+    return processLoopWithBarriers(L, DT, LI, VUA);
 
   // This is a loop without a barrier. Ensure we have a non-barrier
   // block as a preheader so we can replicate the loop as a whole.
@@ -226,7 +227,7 @@ llvm::PreservedAnalyses LoopBarriers::run(llvm::Loop &L,
     assert(0 && "missing cached result VUA for ImplicitLoopBarriers");
   }
 
-  return processLoop(L, AR.DT, *VUA) ? PAChanged : PreservedAnalyses::all();
+  return processLoop(L, AR.DT, AR.LI, *VUA) ? PAChanged : PreservedAnalyses::all();
 }
 
 REGISTER_NEW_LPASS(PASS_NAME, PASS_CLASS, PASS_DESC);
