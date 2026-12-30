@@ -524,8 +524,10 @@ static void addStage1PassesToPipeline(cl_device_id Dev,
   // them. Julia expects graceful handling of UIs with printouts before them. We
   // should convert the UIs in the input here otherwise optimizers will remove
   // them.
-  if (!Dev->spmd)
+  if (!Dev->spmd) {
+    addPass(Passes, "return-from-work-group-exits");
     addPass(Passes, "unreachables-to-returns");
+  }
 
   // must come AFTER flatten-globals & always-inline
   addPass(Passes, "optimize-wi-gvars");
@@ -548,6 +550,7 @@ static void addStage2PassesToPipeline(cl_device_id Dev,
   // don't forget to register it in registerPassBuilderPasses
   if (!Dev->spmd) {
     addPass(Passes, "simplifycfg");
+    addPass(Passes, "prepare-work-group-exits");
     addPass(Passes, "loop-simplify");
 
     // ...we have to call UTR again here because some optimizations in LLVM
@@ -613,6 +616,7 @@ static void addStage2PassesToPipeline(cl_device_id Dev,
     // Remove the (pseudo) barriers.   They have no use anymore due to the
     // work-item loop control taking care of them.
     addPass(Passes, "remove-barriers");
+    addPass(Passes, "lower-work-group-exits");
   }
 
   // verify & print the module

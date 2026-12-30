@@ -66,6 +66,7 @@ IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include "Barrier.h"
 #include "EmitPrintf.hh"
 #include "KernelCompilerUtils.h"
+#include "ExitWorkGroup.h"
 #include "LLVMUtils.h"
 #include "linker.h"
 
@@ -1084,6 +1085,7 @@ int link(llvm::Module *Program, const llvm::Module *Lib, std::string &Log,
              F->getName() != "printf" && F->getName() != pocl_sampler_handler &&
              !F->getName().starts_with("llvm.") &&
              F->getName() != BARRIER_FUNCTION_NAME &&
+             F->getName() != EXIT_WORK_GROUP_FUNCTION_NAME &&
              F->getName() != "__pocl_local_mem_alloca" &&
              F->getName() != "__pocl_work_group_alloca")) {
           Log.append("Cannot find symbol ");

@@ -33,6 +33,7 @@ IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include <llvm/IR/Instructions.h>
 
 #include "Barrier.h"
+#include "ExitWorkGroup.h"
 #include "FlattenBarrierSubs.hh"
 #include "LLVMUtils.h"
 #include "Workgroup.h"
@@ -74,7 +75,7 @@ static bool recursivelyInlineBarrierUsers(Function *F, bool ChangeInlineFlag) {
       if ((Callee == nullptr) || Callee->getName().starts_with("llvm."))
         continue;
 
-      if (llvm::isa<pocl::Barrier>(CallInstr))
+      if (llvm::isa<pocl::Barrier>(CallInstr) || isWorkGroupExit(CallInstr))
         BarrierIsCalled = true;
       // we cannot break the loop here, since we want to inline all functions
       // that could call a barrier, not just the first one
