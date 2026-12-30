@@ -345,3 +345,22 @@ Other OpenCL-specific optimizations
  address spaces do not alias).
 
 
+
+Ending a failing work-item early
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Languages that compile to SPIR-V may have to end a work-item that fails, e.g.
+because of an exception. Returning from the kernel is not enough if other
+work-items go on to a barrier: that is undefined behavior in OpenCL, and the
+work-item loops use it, so the failure can get lost. Such work-items can call
+the following function, which PoCL's CPU devices implement, right before they
+return::
+
+    void __pocl_exit_work_group(void);
+
+The calling work-item doesn't execute any code after the call, and its side
+effects before the call are preserved. Whether the other work-items of the
+work-group execute the rest of the kernel is unspecified; in the current
+implementation they don't if the kernel has barriers. Other work-groups are not
+affected. How the failure is reported is up to the caller, e.g. by a store to a
+global buffer.

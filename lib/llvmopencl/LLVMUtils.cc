@@ -62,6 +62,7 @@ IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include "OptimizeWorkItemGVars.h"
 #include "PHIsToAllocas.h"
 #include "ParallelRegion.h"
+#include "ExitWorkGroup.h"
 #include "RemoveBarrierCalls.h"
 #include "SanitizeUBofDivRem.h"
 #include "SubCFGFormation.h"
@@ -731,6 +732,9 @@ void registerPassBuilderPasses(llvm::PassBuilder &PB) {
   OptimizeWorkItemGVars::registerWithPB(PB);
   PHIsToAllocas::registerWithPB(PB);
   RemoveBarrierCalls::registerWithPB(PB);
+  ReturnFromWorkGroupExits::registerWithPB(PB);
+  PrepareWorkGroupExits::registerWithPB(PB);
+  LowerWorkGroupExits::registerWithPB(PB);
   SubCFGFormation::registerWithPB(PB);
   Workgroup::registerWithPB(PB);
   WorkitemLoops::registerWithPB(PB);
